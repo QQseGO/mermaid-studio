@@ -5,6 +5,8 @@
 - **macOS 版（Apple Silicon）**：原生 `Swift + WKWebView`（零第三方依赖，面向 `arm64-apple-macos12.0`），启动迅速、体积小巧。
 - **Windows 版（x64）**：Go 原生宿主 + 系统 WebView2（纯 Go `CGO_ENABLED=0`），单文件便携版约 `8 MB`，零临时解压、秒开。
 
+![Mermaid Studio 主工作台（商务蓝主题）](docs/screenshots/workbench-overview.png)
+
 ## 核心能力
 - **三栏可拖动工作台**：左侧 CodeMirror 6 代码编辑器（语法高亮、行号、模板切换、历史快照、导入/导出 `.mmd`/`.md`），中间缩放/平移实时画布（支持点击任意节点或箭头连线），右侧「样式 / 定制 / 导出」面板。
 - **7 套内置主题预设**：简约白、商务蓝、科技深色、森林青、柔光暖色、学术黑白、手绘草稿（自动适配 macOS `PingFang SC` / `Songti SC` / `Kaiti SC` 与 Windows `Microsoft YaHei UI` / `SimSun` / `KaiTi`）。
@@ -18,6 +20,17 @@
   - **SVG**：支持保真模式与「PPT / Figma 兼容模式」（纯 SVG `<text>`，零 `<foreignObject>`）。
   - **一键复制 PNG 到剪贴板**：macOS 写入 `.png` + `.tiff`，Windows 写入 `"PNG"` + `CF_DIB`，默认填充背景色防止粘贴黑底。
 - **排版细节保障**：自动转义标签中的未知尖括号占位符（如 `release/<version>`），避免被 Mermaid HTML 渲染器吞掉；边标签开启 `overflow="visible"` 防止中文与长文本裁切。
+
+## 界面预览
+
+### 科技深色主题 & 单节点/连线轻度定制
+![科技深色主题与单元素定制](docs/screenshots/customize-dark.png)
+
+### 手绘草稿风格 & 全格式无损导出面板
+![手绘草稿风格与导出面板](docs/screenshots/sketch-export.png)
+
+### 实际导出成品示例（含标题、图例与语义高亮）
+![实际导出成品示例](docs/screenshots/exported-diagram-sample.png)
 
 ## 下载与安装
 前往本仓库 **Releases** 页面或 **Actions** 构建产物下载：
