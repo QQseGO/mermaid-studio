@@ -353,7 +353,17 @@ func (e *coreWebView2Env) createController(hwnd uintptr, cb func(ctrl *coreWebVi
 		},
 	}
 	pinHandler(uintptr(unsafe.Pointer(h)), h)
-	e.vtbl.createCoreWebView2Controller.call(uintptr(unsafe.Pointer(e)), hwnd, uintptr(unsafe.Pointer(h)))
+	hr := e.vtbl.createCoreWebView2Controller.call(uintptr(unsafe.Pointer(e)), hwnd, uintptr(unsafe.Pointer(h)))
+	if int32(hr) < 0 {
+		unpinHandler(uintptr(unsafe.Pointer(h)))
+		cb(nil, nil, fmt.Errorf("CreateCoreWebView2Controller invoke HRESULT: 0x%08X", uint32(hr)))
+	}
+}
+
+func (e *coreWebView2Env) release() {
+	if e != nil && e.vtbl != nil {
+		e.vtbl.release.call(uintptr(unsafe.Pointer(e)))
+	}
 }
 
 func (c *coreWebView2Controller) setBounds(x, y, w, h int32) {
@@ -377,9 +387,38 @@ func (c *coreWebView2Controller) close() {
 	c.vtbl.close.call(uintptr(unsafe.Pointer(c)))
 }
 
+func (c *coreWebView2Controller) release() {
+	if c != nil && c.vtbl != nil {
+		c.vtbl.release.call(uintptr(unsafe.Pointer(c)))
+	}
+}
+
+func (w *coreWebView2) release() {
+	if w != nil && w.vtbl != nil {
+		w.vtbl.release.call(uintptr(unsafe.Pointer(w)))
+	}
+}
+
 func (w *coreWebView2) navigate(url string) {
 	u, _ := windows.UTF16PtrFromString(url)
 	w.vtbl.navigate.call(uintptr(unsafe.Pointer(w)), uintptr(unsafe.Pointer(u)))
+}
+
+func (w *coreWebView2) getSource() string {
+	if w == nil || w.vtbl == nil {
+		return ""
+	}
+	var ptr *uint16
+	hr := w.vtbl.getSource.call(uintptr(unsafe.Pointer(w)), uintptr(unsafe.Pointer(&ptr)))
+	if int32(hr) < 0 || ptr == nil {
+		if ptr != nil {
+			windows.CoTaskMemFree(unsafe.Pointer(ptr))
+		}
+		return ""
+	}
+	s := windows.UTF16PtrToString(ptr)
+	windows.CoTaskMemFree(unsafe.Pointer(ptr))
+	return s
 }
 
 func (w *coreWebView2) executeScript(script string) {

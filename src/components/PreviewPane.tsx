@@ -56,8 +56,10 @@ export function PreviewPane({
 
   useEffect(() => {
     if (!renderedSvg) return;
-    const id = requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
         const card = cardRef.current;
         if (card) {
           const cw = Math.max(card.offsetWidth, card.scrollWidth);
@@ -72,15 +74,23 @@ export function PreviewPane({
         }
       });
     });
-    return () => cancelAnimationFrame(id);
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
   }, [renderedSvg, style, decorations, onMeasuredSize, fitToView]);
 
   useEffect(() => {
     if (fitToken === 0) return;
-    const id = requestAnimationFrame(() => {
-      requestAnimationFrame(fitToView);
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(fitToView);
     });
-    return () => cancelAnimationFrame(id);
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
   }, [fitToken, fitToView]);
 
   // Wheel zoom around cursor

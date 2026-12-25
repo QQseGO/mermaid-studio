@@ -50,7 +50,9 @@ final class ExportManager: NSObject, WKNavigationDelegate {
 
     private var queue: [Job] = []
     private var activeJob: Job?
+    private var activeNavigation: WKNavigation?
     private var activeCompleted = false
+    private var isShutDown = false
     private var timeoutWorkItem: DispatchWorkItem?
 
     init(configuration: WKWebViewConfiguration, mainWebView: WKWebView?) {
@@ -123,25 +125,56 @@ final class ExportManager: NSObject, WKNavigationDelegate {
     }
 
     func writePngToClipboard(_ pngData: Data) -> Bool {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        let pngOK = pasteboard.setData(pngData, forType: .png)
-        if let image = NSImage(data: pngData), let tiffData = image.tiffRepresentation {
-            pasteboard.setData(tiffData, forType: .tiff)
+        return autoreleasepool {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            let pngOK = pasteboard.setData(pngData, forType: .png)
+            if let image = NSImage(data: pngData), let tiffData = image.tiffRepresentation {
+                pasteboard.setData(tiffData, forType: .tiff)
+            }
+            return pngOK
         }
-        return pngOK
+    }
+
+    private func resetExportSurface() {
+        exportWindow.setFrame(NSRect(x: -20000, y: -20000, width: 1, height: 1), display: false)
+        exportWebView.frame = NSRect(x: 0, y: 0, width: 1, height: 1)
+        exportWebView.loadHTMLString("", baseURL: nil)
     }
 
     func shutdown() {
+        isShutDown = true
         timeoutWorkItem?.cancel()
         timeoutWorkItem = nil
+
+        let pendingActive = activeJob
+        let wasCompleted = activeCompleted
+        activeJob = nil
+        activeNavigation = nil
+        activeCompleted = true
+        let pendingQueue = queue
+        queue.removeAll()
+
+        let closedError = ExportError.message("窗口已关闭")
+        if let job = pendingActive, !wasCompleted {
+            job.completion(.failure(closedError))
+        }
+        for job in pendingQueue {
+            job.completion(.failure(closedError))
+        }
+
         exportWebView.navigationDelegate = nil
+        resetExportSurface()
         exportWindow.orderOut(nil)
         exportWindow.close()
     }
 
     private func enqueue(_ job: Job) {
         DispatchQueue.main.async {
+            guard !self.isShutDown else {
+                job.completion(.failure(ExportError.message("窗口已关闭")))
+                return
+            }
             self.queue.append(job)
             self.startNextIfIdle()
         }
@@ -165,7 +198,7 @@ final class ExportManager: NSObject, WKNavigationDelegate {
         exportWebView.frame = NSRect(x: 0, y: 0, width: 1400, height: 900)
         exportWindow.orderBack(nil)
 
-        exportWebView.loadHTMLString(job.html, baseURL: URL(string: "app://localhost/"))
+        activeNavigation = exportWebView.loadHTMLString(job.html, baseURL: URL(string: "app://localhost/"))
     }
 
     private func finishActive(jobId: UUID, result: Result<ExportOutcome, Error>) {
@@ -175,13 +208,21 @@ final class ExportManager: NSObject, WKNavigationDelegate {
             self.timeoutWorkItem?.cancel()
             self.timeoutWorkItem = nil
             self.activeJob = nil
+            self.activeNavigation = nil
             job.completion(result)
-            self.startNextIfIdle()
+            if self.queue.isEmpty {
+                self.resetExportSurface()
+            } else {
+                self.startNextIfIdle()
+            }
         }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard let job = activeJob, !activeCompleted else { return }
+        guard let job = activeJob,
+              !activeCompleted,
+              let expectedNav = activeNavigation,
+              navigation === expectedNav else { return }
         let jobId = job.id
 
         let measureScript = """
@@ -237,12 +278,18 @@ final class ExportManager: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        guard let job = activeJob else { return }
+        guard let job = activeJob,
+              !activeCompleted,
+              let expectedNav = activeNavigation,
+              navigation === expectedNav else { return }
         finishActive(jobId: job.id, result: .failure(ExportError.message("导出页面加载失败：\(error.localizedDescription)")))
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        guard let job = activeJob else { return }
+        guard let job = activeJob,
+              !activeCompleted,
+              let expectedNav = activeNavigation,
+              navigation === expectedNav else { return }
         finishActive(jobId: job.id, result: .failure(ExportError.message("导出页面加载失败：\(error.localizedDescription)")))
     }
 
@@ -302,30 +349,67 @@ final class ExportManager: NSObject, WKNavigationDelegate {
                 self.finishActive(jobId: job.id, result: .failure(ExportError.message("截图返回为空")))
                 return
             }
-            var proposedRect = CGRect(origin: .zero, size: image.size)
-            guard let cgImage = image.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil) else {
-                self.finishActive(jobId: job.id, result: .failure(ExportError.message("无法提取位图数据")))
-                return
+            let clampedQuality = max(10.0, min(100.0, job.quality > 0 ? job.quality : 92.0))
+            var pixelW = 0
+            var pixelH = 0
+            let encodedResult: Result<Data, Error> = autoreleasepool {
+                var proposedRect = CGRect(origin: .zero, size: image.size)
+                guard let cgImage = image.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil) else {
+                    return .failure(ExportError.message("无法提取位图数据"))
+                }
+                pixelW = cgImage.width
+                pixelH = cgImage.height
+                let rep = NSBitmapImageRep(cgImage: cgImage)
+                if job.format == "jpg" || job.format == "jpeg" {
+                    let props: [NSBitmapImageRep.PropertyKey: Any] = [
+                        .compressionFactor: NSNumber(value: clampedQuality / 100.0),
+                    ]
+                    guard let jpegData = rep.representation(using: .jpeg, properties: props) else {
+                        return .failure(ExportError.message("JPG 编码失败"))
+                    }
+                    return .success(jpegData)
+                }
+                guard let pngData = rep.representation(using: .png, properties: [:]) else {
+                    return .failure(ExportError.message("PNG 编码失败"))
+                }
+                return .success(pngData)
             }
 
-            let pixelW = cgImage.width
-            let pixelH = cgImage.height
-            let rep = NSBitmapImageRep(cgImage: cgImage)
-            let clampedQuality = max(10.0, min(100.0, job.quality > 0 ? job.quality : 92.0))
-
-            if job.format == "jpg" || job.format == "jpeg" {
-                let props: [NSBitmapImageRep.PropertyKey: Any] = [
-                    .compressionFactor: NSNumber(value: clampedQuality / 100.0),
-                ]
-                guard let jpegData = rep.representation(using: .jpeg, properties: props) else {
-                    self.finishActive(jobId: job.id, result: .failure(ExportError.message("JPG 编码失败")))
+            switch encodedResult {
+            case .failure(let encodeErr):
+                self.finishActive(jobId: job.id, result: .failure(encodeErr))
+                return
+            case .success(let encodedData):
+                if job.format == "webp" {
+                    self.encodeWebp(pngData: encodedData, quality: Int(round(clampedQuality))) { webpResult in
+                        switch webpResult {
+                        case .success(let webpData):
+                            self.finishActive(
+                                jobId: job.id,
+                                result: .success(
+                                    ExportOutcome(
+                                        data: webpData,
+                                        width: width,
+                                        height: height,
+                                        pixelWidth: pixelW,
+                                        pixelHeight: pixelH,
+                                        effectiveScale: effectiveScale,
+                                        clampedFromScale: clampedFrom
+                                    )
+                                )
+                            )
+                        case .failure(let webpErr):
+                            self.finishActive(jobId: job.id, result: .failure(webpErr))
+                        }
+                    }
                     return
                 }
+
                 self.finishActive(
                     jobId: job.id,
                     result: .success(
                         ExportOutcome(
-                            data: jpegData,
+                            data: encodedData,
                             width: width,
                             height: height,
                             pixelWidth: pixelW,
@@ -335,53 +419,7 @@ final class ExportManager: NSObject, WKNavigationDelegate {
                         )
                     )
                 )
-                return
             }
-
-            guard let pngData = rep.representation(using: .png, properties: [:]) else {
-                self.finishActive(jobId: job.id, result: .failure(ExportError.message("PNG 编码失败")))
-                return
-            }
-
-            if job.format == "webp" {
-                self.encodeWebp(pngData: pngData, quality: Int(round(clampedQuality))) { webpResult in
-                    switch webpResult {
-                    case .success(let webpData):
-                        self.finishActive(
-                            jobId: job.id,
-                            result: .success(
-                                ExportOutcome(
-                                    data: webpData,
-                                    width: width,
-                                    height: height,
-                                    pixelWidth: pixelW,
-                                    pixelHeight: pixelH,
-                                    effectiveScale: effectiveScale,
-                                    clampedFromScale: clampedFrom
-                                )
-                            )
-                        )
-                    case .failure(let webpErr):
-                        self.finishActive(jobId: job.id, result: .failure(webpErr))
-                    }
-                }
-                return
-            }
-
-            self.finishActive(
-                jobId: job.id,
-                result: .success(
-                    ExportOutcome(
-                        data: pngData,
-                        width: width,
-                        height: height,
-                        pixelWidth: pixelW,
-                        pixelHeight: pixelH,
-                        effectiveScale: effectiveScale,
-                        clampedFromScale: clampedFrom
-                    )
-                )
-            )
         }
     }
 
@@ -457,10 +495,11 @@ final class ExportManager: NSObject, WKNavigationDelegate {
             let errPipe = Pipe()
             process.standardError = errPipe
             try process.run()
+            // Drain stderr pipe before waiting so large stderr output cannot deadlock the child process.
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
 
             guard process.terminationStatus == 0 else {
-                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
                 let errText = String(data: errData, encoding: .utf8) ?? "cwebp exit \(process.terminationStatus)"
                 return .failure(ExportError.message("cwebp 编码失败：\(errText)"))
             }

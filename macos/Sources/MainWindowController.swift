@@ -3,6 +3,27 @@ import Foundation
 import UniformTypeIdentifiers
 import WebKit
 
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandlerWithReply {
+    weak var target: WKScriptMessageHandlerWithReply?
+
+    init(_ target: WKScriptMessageHandlerWithReply) {
+        self.target = target
+        super.init()
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage,
+        replyHandler: @escaping (Any?, String?) -> Void
+    ) {
+        guard let target = target else {
+            replyHandler(nil, "窗口已关闭")
+            return
+        }
+        target.userContentController(userContentController, didReceive: message, replyHandler: replyHandler)
+    }
+}
+
 final class MainWindowController: NSObject, NSWindowDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply {
     let window: NSWindow
     private let webView: WKWebView
@@ -63,7 +84,11 @@ final class MainWindowController: NSObject, NSWindowDelegate, WKUIDelegate, WKSc
 
         super.init()
 
-        config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: handlerName)
+        config.userContentController.addScriptMessageHandler(
+            WeakScriptMessageHandler(self),
+            contentWorld: .page,
+            name: handlerName
+        )
         win.delegate = self
         wv.uiDelegate = self
         exportManager.updateMainWebView(wv)
@@ -170,7 +195,10 @@ final class MainWindowController: NSObject, NSWindowDelegate, WKUIDelegate, WKSc
         }
 
         savePanel.beginSheetModal(for: window) { [weak self] response in
-            guard let self = self else { return }
+            guard let self = self else {
+                replyHandler(["canceled": true], nil)
+                return
+            }
             guard response == .OK, let targetURL = savePanel.url else {
                 replyHandler(["canceled": true], nil)
                 return
@@ -275,7 +303,10 @@ final class MainWindowController: NSObject, NSWindowDelegate, WKUIDelegate, WKSc
             quality: 100.0,
             transparent: transparent
         ) { [weak self] result in
-            guard let self = self else { return }
+            guard let self = self else {
+                replyHandler(["ok": false, "error": "窗口已关闭"], nil)
+                return
+            }
             switch result {
             case .success(let outcome):
                 let ok = self.exportManager.writePngToClipboard(outcome.data)

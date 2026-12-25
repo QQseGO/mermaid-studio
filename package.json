@@ -1,7 +1,7 @@
 {
   "name": "mermaid-studio",
   "productName": "Mermaid Studio",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Mermaid diagram studio with rich styling and lossless PDF/PNG/JPG/WebP/SVG export",
   "author": "Mermaid Studio Contributors",
   "license": "MIT",

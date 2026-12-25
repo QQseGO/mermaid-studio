@@ -61,6 +61,7 @@ var (
 	procGetSaveFileNameW = comdlg32.NewProc("GetSaveFileNameW")
 
 	procCoInitializeEx   = ole32.NewProc("CoInitializeEx")
+	procCoUninitialize   = ole32.NewProc("CoUninitialize")
 	procCreateSolidBrush = gdi32.NewProc("CreateSolidBrush")
 )
 
@@ -309,7 +310,12 @@ func revealInExplorer(filePath string) {
 		abs = filePath
 	}
 	cmd := exec.Command("explorer.exe", "/select,"+abs)
-	_ = cmd.Start()
+	if err := cmd.Start(); err == nil {
+		// Reap the spawned process asynchronously so Go releases the Windows process HANDLE.
+		go func() {
+			_ = cmd.Wait()
+		}()
+	}
 }
 
 var defaultFonts = []string{

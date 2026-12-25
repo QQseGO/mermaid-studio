@@ -55,6 +55,7 @@ type exportOutcome struct {
 }
 
 type activeExportJob struct {
+	url             string
 	isPdf           bool
 	format          string
 	scale           float64
@@ -73,9 +74,10 @@ type studioApp struct {
 	mainWv     *coreWebView2
 	expCtrl    *coreWebView2Controller
 	expWv      *coreWebView2
-	expReady   bool
-	expWaiters []func()
-	server     *localServer
+	expReady    bool
+	expCreating bool
+	expWaiters  []func(error)
+	server      *localServer
 
 	stateMu       sync.Mutex
 	lastExportDir string
@@ -87,6 +89,7 @@ type studioApp struct {
 
 	exportMu   sync.Mutex
 	currentJob *activeExportJob
+	resetTimer *time.Timer
 	startTime  time.Time
 }
 
@@ -243,28 +246,61 @@ func parseHexRGBA(hex string) (r, g, b int, a float64) {
 	return
 }
 
+func (a *studioApp) notifyExportWaiters(err error) {
+	waiters := a.expWaiters
+	a.expWaiters = nil
+	a.expCreating = false
+	for _, w := range waiters {
+		w(err)
+	}
+}
+
+func (a *studioApp) cancelResetTimer() {
+	if a.resetTimer != nil {
+		a.resetTimer.Stop()
+		a.resetTimer = nil
+	}
+}
+
+func (a *studioApp) scheduleResetExportView() {
+	a.cancelResetTimer()
+	a.resetTimer = time.AfterFunc(800*time.Millisecond, func() {
+		a.dispatch(func() {
+			a.resetTimer = nil
+			a.resetExportView()
+		})
+	})
+}
+
+func (a *studioApp) resetExportView() {
+	if a.currentJob != nil || a.expWv == nil {
+		return
+	}
+	a.expWv.callCDP("Emulation.clearDeviceMetricsOverride", "{}", func(string, error) {})
+	a.expWv.callCDP("Emulation.setDefaultBackgroundColorOverride", "{}", func(string, error) {})
+	if a.expCtrl != nil {
+		a.expCtrl.setBounds(0, 0, 64, 64)
+	}
+	a.expWv.navigate("about:blank")
+}
+
 func (a *studioApp) ensureExportView(ready func(err error)) {
 	if a.expReady && a.expWv != nil {
 		ready(nil)
 		return
 	}
-	a.expWaiters = append(a.expWaiters, func() { ready(nil) })
-	if a.expCtrl != nil || len(a.expWaiters) > 1 {
+	a.expWaiters = append(a.expWaiters, ready)
+	if a.expCreating {
 		return
 	}
 	if a.env == nil {
-		waiters := a.expWaiters
-		a.expWaiters = nil
-		for _, w := range waiters {
-			_ = w
-		}
-		ready(fmt.Errorf("WebView2 environment not ready"))
+		a.notifyExportWaiters(fmt.Errorf("WebView2 environment not ready"))
 		return
 	}
+	a.expCreating = true
 	a.env.createController(a.exportHwnd, func(ctrl *coreWebView2Controller, wv *coreWebView2, err error) {
 		if err != nil {
-			a.expWaiters = nil
-			ready(err)
+			a.notifyExportWaiters(err)
 			return
 		}
 		a.expCtrl = ctrl
@@ -278,11 +314,17 @@ func (a *studioApp) ensureExportView(ready func(err error)) {
 			if job == nil || job.finished {
 				return
 			}
+			// Ignore stray NavigationCompleted events (e.g. an aborted about:blank idle reset).
+			if job.url != "" {
+				if src := a.expWv.getSource(); src != "" && src != job.url {
+					return
+				}
+			}
 			if !success {
 				a.finishJob(exportOutcome{err: fmt.Errorf("导出页面加载失败")})
 				return
 			}
-			// Wait for fonts & two rAF ticks (or short timer fallback), then report root rect via WebMessage.
+			// Wait for fonts & short settle delay, then report root rect via WebMessage.
 			script := `(async () => {
 				try {
 					if (document.fonts && document.fonts.ready) { await document.fonts.ready; }
@@ -311,11 +353,7 @@ func (a *studioApp) ensureExportView(ready func(err error)) {
 			a.onExportMeasured(msgObj.W, msgObj.H)
 		})
 		a.expReady = true
-		waiters := a.expWaiters
-		a.expWaiters = nil
-		for _, w := range waiters {
-			w()
-		}
+		a.notifyExportWaiters(nil)
 	})
 }
 
@@ -326,6 +364,7 @@ func (a *studioApp) finishJob(out exportOutcome) {
 	}
 	job.finished = true
 	a.currentJob = nil
+	a.scheduleResetExportView()
 	job.done <- out
 }
 
@@ -522,15 +561,20 @@ func (a *studioApp) runExport(html string, job *activeExportJob) exportOutcome {
 	jobId := a.server.registerExportHtml(html)
 	defer a.server.removeExportHtml(jobId)
 
+	job.url = fmt.Sprintf("%s/__export/%s", a.server.addr, jobId)
 	job.done = make(chan exportOutcome, 1)
 	a.dispatch(func() {
+		a.cancelResetTimer()
 		a.ensureExportView(func(err error) {
 			if err != nil {
 				job.done <- exportOutcome{err: err}
 				return
 			}
 			a.currentJob = job
-			a.expWv.navigate(fmt.Sprintf("%s/__export/%s", a.server.addr, jobId))
+			if a.expCtrl != nil {
+				a.expCtrl.setBounds(0, 0, 1280, 720)
+			}
+			a.expWv.navigate(job.url)
 		})
 	})
 
@@ -542,6 +586,7 @@ func (a *studioApp) runExport(html string, job *activeExportJob) exportOutcome {
 			if a.currentJob == job {
 				a.currentJob = nil
 				job.finished = true
+				a.scheduleResetExportView()
 			}
 		})
 		return exportOutcome{err: fmt.Errorf("导出渲染超时（请尝试降低倍率）")}
@@ -679,14 +724,42 @@ func wndProc(hwnd, uMsg, wParam, lParam uintptr) uintptr {
 			mmi.ptMinTrackSize.y = int32(680 * scale)
 			return 0
 		case wmClose:
+			a.cancelResetTimer()
+			if a.currentJob != nil && !a.currentJob.finished {
+				a.currentJob.finished = true
+				a.currentJob.done <- exportOutcome{err: fmt.Errorf("窗口已关闭")}
+				a.currentJob = nil
+			}
+			a.notifyExportWaiters(fmt.Errorf("窗口已关闭"))
 			if a.expCtrl != nil {
 				a.expCtrl.close()
+			}
+			if a.expWv != nil {
+				a.expWv.release()
+				a.expWv = nil
+			}
+			if a.expCtrl != nil {
+				a.expCtrl.release()
+				a.expCtrl = nil
 			}
 			if a.mainCtrl != nil {
 				a.mainCtrl.close()
 			}
+			if a.mainWv != nil {
+				a.mainWv.release()
+				a.mainWv = nil
+			}
+			if a.mainCtrl != nil {
+				a.mainCtrl.release()
+				a.mainCtrl = nil
+			}
+			if a.env != nil {
+				a.env.release()
+				a.env = nil
+			}
 			if a.exportHwnd != 0 {
 				procDestroyWindow.Call(a.exportHwnd)
+				a.exportHwnd = 0
 			}
 			procDestroyWindow.Call(hwnd)
 			return 0
@@ -710,6 +783,7 @@ func main() {
 	startTime := time.Now()
 	enableDpiAwareness()
 	procCoInitializeEx.Call(0, 2)
+	defer procCoUninitialize.Call()
 
 	assets, err := loadEmbeddedAssets(embeddedDistZip)
 	if err != nil {

@@ -7,6 +7,9 @@ export default defineConfig({
   optimizeDeps: {
     exclude: ['@jsquash/webp'],
   },
+  worker: {
+    format: 'es',
+  },
   build: {
     outDir: 'dist',
     emptyOutDir: true,

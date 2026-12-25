@@ -33,7 +33,7 @@
 ### GitHub Actions 自动云端构建
 本仓库已配置 `.github/workflows/release.yml`：
 - 在仓库 **Actions → Build and Release** 页面点击 **Run workflow**，即可在云端自动产出 macOS `.dmg` 与 Windows `.exe` 供下载；
-- 推送形如 `v1.1.0` 的 Git tag 时，会自动构建并发布对应版本的 GitHub Release。
+- 推送形如 `v1.1.1` 的 Git tag 时，会自动构建并发布对应版本的 GitHub Release。
 
 ## 数据存储路径
 - **macOS**：`~/Library/Application Support/MermaidStudio/state.json`
@@ -65,7 +65,7 @@ python scripts/pack-dist.py
 Set-Location native
 $env:CGO_ENABLED="0"
 go run github.com/tc-hib/go-winres@v0.3.3 make --in winres.json --arch amd64
-go build -trimpath -ldflags="-H windowsgui -s -w" -o "..\release\Mermaid-Studio-1.1.0-portable.exe" .
+go build -trimpath -ldflags="-H windowsgui -s -w" -o "..\release\Mermaid-Studio-1.1.1-portable.exe" .
 ```
 
 ## 开源协议

@@ -79,7 +79,19 @@ export default function App() {
   const showToast = useCallback((next: ToastState, duration = 4500) => {
     setToast(next);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), duration);
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast(null);
+    }, duration);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
   }, []);
 
   // Load persisted state & Windows system fonts
@@ -149,20 +161,24 @@ export default function App() {
   useEffect(() => {
     const seq = ++renderSeqRef.current;
     const timer = window.setTimeout(async () => {
+      const renderId = `ms-diag-${seq}`;
       try {
         const effectiveCode = applyDirectionOverride(code, style.direction);
         mermaid.initialize(buildMermaidConfig(style, true));
-        const renderId = `ms-diag-${seq}`;
         const { svg } = await mermaid.render(renderId, effectiveCode);
         if (seq !== renderSeqRef.current) return;
         setRawSvg(svg);
         setRenderError(null);
       } catch (err) {
         if (seq !== renderSeqRef.current) return;
-        // Clean up any leftover Mermaid temp element on syntax error
-        const bad = document.getElementById(`dms-diag-${seq}`);
-        bad?.remove();
         setRenderError(err instanceof Error ? err.message : String(err));
+      } finally {
+        // Always clean up Mermaid's temporary container, even if superseded by a newer render seq.
+        document.getElementById(`d${renderId}`)?.remove();
+        const stray = document.getElementById(renderId);
+        if (stray && !stray.closest('.svg-mount')) {
+          stray.remove();
+        }
       }
     }, 60);
     return () => window.clearTimeout(timer);
@@ -202,10 +218,18 @@ export default function App() {
     );
     setProcessedSvg(next);
     if (pendingFitRef.current) {
-      pendingFitRef.current = false;
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => setFitToken((n) => n + 1));
+      let raf1 = 0;
+      let raf2 = 0;
+      raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => {
+          pendingFitRef.current = false;
+          setFitToken((n) => n + 1);
+        });
       });
+      return () => {
+        cancelAnimationFrame(raf1);
+        cancelAnimationFrame(raf2);
+      };
     }
   }, [rawSvg, style, nodeOverrides, edgeOverrides, selected]);
 
@@ -444,9 +468,18 @@ export default function App() {
     const effectiveCode = applyDirectionOverride(code, style.direction);
     mermaid.initialize(buildMermaidConfig(style, false));
     const compatDirective = `%%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false}}}%%\n`;
-    const { svg } = await mermaid.render(`ms-svg-compat-${Date.now()}`, compatDirective + effectiveCode);
-    const styledCompat = postProcessSvg(svg, style, nodeOverrides, edgeOverrides, null);
-    return buildCompositeSvg(stripSelectionClasses(styledCompat), style, decorations);
+    const compatId = `ms-svg-compat-${Date.now()}`;
+    try {
+      const { svg } = await mermaid.render(compatId, compatDirective + effectiveCode);
+      const styledCompat = postProcessSvg(svg, style, nodeOverrides, edgeOverrides, null);
+      return buildCompositeSvg(stripSelectionClasses(styledCompat), style, decorations);
+    } finally {
+      document.getElementById(`d${compatId}`)?.remove();
+      const stray = document.getElementById(compatId);
+      if (stray && !stray.closest('.svg-mount')) {
+        stray.remove();
+      }
+    }
   }, [exportOptions.svgCompatMode, processedSvg, code, style, decorations, nodeOverrides, edgeOverrides]);
 
   const handleExport = useCallback(
