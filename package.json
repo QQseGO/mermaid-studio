@@ -1,0 +1,35 @@
+{
+  "name": "mermaid-studio",
+  "productName": "Mermaid Studio",
+  "version": "1.1.0",
+  "description": "Mermaid diagram studio with rich styling and lossless PDF/PNG/JPG/WebP/SVG export",
+  "author": "Mermaid Studio Contributors",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.4",
+    "@jsquash/webp": "^1.5.0",
+    "@lezer/highlight": "^1.2.5",
+    "lucide-react": "^0.511.0",
+    "mermaid": "^11.6.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.21",
+    "@types/react": "^19.1.5",
+    "@types/react-dom": "^19.1.5",
+    "@vitejs/plugin-react": "^4.4.1",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

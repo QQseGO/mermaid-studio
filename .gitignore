@@ -1,0 +1,16 @@
+# Dependencies
+node_modules/
+
+# Build outputs & packaged binaries
+dist/
+release/
+build/macos/
+native/dist.zip
+native/*.syso
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.*
